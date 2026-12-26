@@ -34,4 +34,4 @@ jobs:
             -F "metadata=@metadata.json;type=application/json" \
             -F "_worker.js=@_worker.js;filename=_worker.js;type=application/javascript+module")
           echo "$resp"
-          echo "$resp" | grep -q '"success":true'
+          echo "$resp" | grep -Eq '"success"[[:space:]]*:[[:space:]]*true'
