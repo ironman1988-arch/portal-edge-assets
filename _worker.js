@@ -87,7 +87,7 @@ const KV_SUB_TOKEN = "auth:subToken";
 const KV_VPNGATE = "vpngate:pool:v2";
 const KV_HARBOR_FEED = "harbor:feed:v1";
 const HARBOR_FETCH_TIMEOUT_MS = 4000;
-const HARBOR_PRIORITY_ORDER = ["GB", "US", "JP", "KR", "CA", "FR", "ES", "AU", "CH", "TH", "VN"];
+const HARBOR_PRIORITY_ORDER = ["US", "GB", "JP", "FR", "ES", "CA", "AU", "KR", "TH", "VN"];
 
 const COOKIE_NAME = "warp_auth";
 const COOKIE_MAX_AGE = 2592000;          // 30 天
@@ -1377,6 +1377,8 @@ ipv6: false
 # 降低延迟测量误差：统一用同一次握手结果，避免 urltest 抖动
 unified-delay: true
 tcp-concurrent: true
+keep-alive-interval: 15
+keep-alive-idle: 60
 find-process-mode: strict
 # TLS 指纹：全局字段 global-client-fingerprint 已被官方弃用，
 # 需要指纹伪装请在节点内用 client-fingerprint 设置（本模板不注入）
@@ -1495,23 +1497,27 @@ proxies:
 #    组名以 emoji 开头便于一眼区分用途；组名含 emoji 与空格，必须双引号（JSON.stringify 风格）。
 # ---------------------------------------------------------------------------
 proxy-groups:
-  # 主力总入口：默认免费不限流 WARP，支持按协议自动选优或一键切入直连多国住宅
-  - name: "🚀 节点选择"
+  # 一键锁定单一纯净真家宽地区（绝不自动跳国家；服务端黏滞锁定同 IP，专治频繁跳 IP 风控）
+  - name: "🔒 纯净家宽锁定"
     type: select
-    proxies: __MAIN_GROUP_PROXIES__
-  # 严选多国直连真家宽住宅池（免两跳 OpenVPN，独立常驻容器直出，每周期自动保活换新）
-  - name: "🏡 严选直连住宅"
-    type: select
-    proxies: __HARBOR_GROUP_PROXIES__
-  # AI 与风控敏感站点专线（默认走真家宽住宅，日常视频/下载仍走免费不限流 WARP）
+    proxies: __HARBOR_LOCK_PROXIES__
+  # AI 与风控敏感站点专线（默认跟随「🔒 纯净家宽锁定」，ChatGPT/Claude/Antigravity/Gemini 稳定走纯净家宽）
   - name: "🤖 AI与风控专线"
     type: select
     proxies: __AI_GROUP_PROXIES__
   # 全局总出口：默认首项固定「🚀 节点选择」= 日常高速免费 WARP；
-  # 第二项可一键全局切「🏡 严选直连住宅」；其后保留全部 VPN Gate 链式落地节点
+  # 第二项「🔒 纯净家宽锁定」可一键切换全局纯净家宽（测 ip.xbuding.com 或全站防风控）
   - name: "🏠 落地选择"
     type: select
     proxies: __LANDING_PROXIES__
+  # 主力总入口：默认免费不限流 WARP，支持按协议自动选优
+  - name: "🚀 节点选择"
+    type: select
+    proxies: __MAIN_GROUP_PROXIES__
+  # 严选多国直连真家宽住宅全池（含自动测速与备用节点，供进阶切换）
+  - name: "🏡 严选直连住宅"
+    type: select
+    proxies: __HARBOR_GROUP_PROXIES__
   # 全量 WARP 自动测速（间隔 300s + lazy 惰性测速省资源）
   - name: "⚡ 自动选择"
     type: url-test
@@ -1604,19 +1610,33 @@ rules:
   - RULE-SET,cn-domain,DIRECT
   # 国内 IP 直连（no-resolve：不触发额外 DNS 解析）
   - RULE-SET,cn-ip,DIRECT,no-resolve
-  # 高纯净度 AI 与支付风控域名自动分流至直连住宅专线
+  # 高纯净度 AI / Antigravity / Claude / ChatGPT / 支付风控域名自动锁定纯净家宽专线
   - DOMAIN-SUFFIX,openai.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,chatgpt.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,oaistatic.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,oaiusercontent.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,anthropic.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,claude.ai,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,claude.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,claudeusercontent.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,gemini.google.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,aistudio.google.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,generativelanguage.googleapis.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,daily-cloudcode-pa.sandbox.googleapis.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,aisandbox-pa.googleapis.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,alkalimakersuite-pa.clients6.google.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,geller-pa.googleapis.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,proactivebackend-pa.googleapis.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,antigravity.google,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,labs.google,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,deepmind.google,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,notebooklm.google.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,perplexity.ai,🤖 AI与风控专线
   - DOMAIN-SUFFIX,x.ai,🤖 AI与风控专线
   - DOMAIN-SUFFIX,grok.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,cursor.sh,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,cursor.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,paypal.com,🤖 AI与风控专线
   - DOMAIN-SUFFIX,stripe.com,🤖 AI与风控专线
   # 境外域名走代理（先经「🏠 落地选择」：默认首项 🚀 节点选择 = 不套落地）
@@ -2875,6 +2895,7 @@ function renderLandingProxies(vpnGateNames, includeHarborGroup = false) {
         .sort(compareVpnGateNames);
     const items = [JSON.stringify("🚀 节点选择")];
     if (includeHarborGroup) {
+        items.push(JSON.stringify("🔒 纯净家宽锁定"));
         items.push(JSON.stringify("🏡 严选直连住宅"));
     }
     for (const text of sorted) {
@@ -2932,17 +2953,27 @@ function renderMihomoConfig(template, {
     ];
     const mainGroupProxies = `[${mainItems.join(", ")}]`;
 
+    const harborLockItems = [];
+    if (hasHarborRes) {
+        for (const hn of harborResNames) harborLockItems.push(JSON.stringify(hn));
+    } else if (hasHarbor) {
+        for (const hn of harborAllNames) harborLockItems.push(JSON.stringify(hn));
+    }
+    harborLockItems.push(JSON.stringify("🚀 节点选择"));
+    const harborLockProxies = `[${harborLockItems.join(", ")}]`;
+
     const harborGroupItems = [];
-    if (hasHarborRes) harborGroupItems.push(JSON.stringify("⚡ 自动-直连住宅"));
+    if (hasHarborRes) harborGroupItems.push(JSON.stringify("🔒 纯净家宽锁定"));
     for (const hn of harborAllNames) harborGroupItems.push(JSON.stringify(hn));
+    if (hasHarborRes) harborGroupItems.push(JSON.stringify("⚡ 自动-直连住宅"));
     harborGroupItems.push(JSON.stringify("🚀 节点选择"));
     const harborGroupProxies = `[${harborGroupItems.join(", ")}]`;
 
     const aiGroupItems = [];
     if (hasHarbor) {
+        aiGroupItems.push(JSON.stringify("🔒 纯净家宽锁定"));
+        for (const hn of harborResNames.slice(0, 6)) aiGroupItems.push(JSON.stringify(hn));
         aiGroupItems.push(JSON.stringify("🏡 严选直连住宅"));
-        if (hasHarborRes) aiGroupItems.push(JSON.stringify("⚡ 自动-直连住宅"));
-        for (const hn of harborResNames.slice(0, 5)) aiGroupItems.push(JSON.stringify(hn));
     }
     aiGroupItems.push(JSON.stringify("🚀 节点选择"));
     aiGroupItems.push(JSON.stringify("🏠 落地选择"));
@@ -3040,6 +3071,7 @@ function renderMihomoConfig(template, {
             line
                 .split("__NODE_NAMES__").join(names)
                 .split("__MAIN_GROUP_PROXIES__").join(mainGroupProxies)
+                .split("__HARBOR_LOCK_PROXIES__").join(harborLockProxies)
                 .split("__HARBOR_GROUP_PROXIES__").join(harborGroupProxies)
                 .split("__AI_GROUP_PROXIES__").join(aiGroupProxies)
                 .split("__LANDING_PROXIES__").join(landing)
