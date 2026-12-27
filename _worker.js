@@ -85,6 +85,9 @@ const KV_SUB_TOKEN = "auth:subToken";
 // v2：KV 键沿用 v2；节点展示名升级为「<国旗> <中文国名>-<住宅/机房>-<n>」（国旗与国名间有一个空格，如 🇯🇵 日本-住宅-1），
 // 旧 key（VPNGate-CC-n 命名）不再读取；v2 库存里的旧名（JP住宅-1）读入时自动迁移成新展示名
 const KV_VPNGATE = "vpngate:pool:v2";
+const KV_HARBOR_FEED = "harbor:feed:v1";
+const HARBOR_FETCH_TIMEOUT_MS = 4000;
+const HARBOR_PRIORITY_ORDER = ["GB", "US", "JP", "KR", "CA", "FR", "ES", "AU", "CH", "TH", "VN"];
 
 const COOKIE_NAME = "warp_auth";
 const COOKIE_MAX_AGE = 2592000;          // 30 天
@@ -1418,6 +1421,7 @@ dns:
     - "+.ntp.org"
     - "time.*.com"
     - "+.stun.*"
+  __EXTRA_FAKE_IP_FILTER__
   # 引导 DNS 只能是纯 IP，不能填 DoH 域名（鸡生蛋问题）
   default-nameserver:
     - 223.5.5.5
@@ -1480,6 +1484,7 @@ sniffer:
 #    __VPNGATE_PROXIES__ 行 = VPN Gate OpenVPN 落地节点（无可用节点时整行删除）
 # ---------------------------------------------------------------------------
 proxies:
+  __HARBOR_PROXIES__
   __PROXIES__
   __VPNGATE_PROXIES__
 
@@ -1490,24 +1495,33 @@ proxies:
 #    组名以 emoji 开头便于一眼区分用途；组名含 emoji 与空格，必须双引号（JSON.stringify 风格）。
 # ---------------------------------------------------------------------------
 proxy-groups:
-  # 主选择器：默认跟随「⚡ 自动选择」，也可手选具体节点或 DIRECT
+  # 主力总入口：默认免费不限流 WARP，支持按协议自动选优或一键切入直连多国住宅
   - name: "🚀 节点选择"
     type: select
-    proxies: ["⚡ 自动选择", __NODE_NAMES__, DIRECT]
-  # 延迟自动测速：全部节点里挑当前最快的
-  - name: "⚡ 自动选择"
-    type: url-test
-    url: "https://www.gstatic.com/generate_204"
-    interval: 150
-    tolerance: 50
-    proxies: [__NODE_NAMES__]
-  # 住宅落地出口：默认首项（0 号）固定「🚀 节点选择」= 不追加落地（沿用 🚀 节点选择 的结果，保持原行为）；
-  # 其余成员按「国家代码升序 → 住宅优先于机房 → 序号数值升序」排序后再添加（避免多国节点交错）；
-  # 选中任一落地节点即链式：🚀 节点选择（WARP 载体，见节点块的 dialer-proxy）→ VPN Gate OpenVPN 出口
-  # 注意：mihomo 的 openvpn 出站只支持 TCP，VPN Gate 侧也只发 IPv4（节点块里 udp: true 仅为内核 outbound 宣告）
+    proxies: __MAIN_GROUP_PROXIES__
+  # 严选多国直连真家宽住宅池（免两跳 OpenVPN，独立常驻容器直出，每周期自动保活换新）
+  - name: "🏡 严选直连住宅"
+    type: select
+    proxies: __HARBOR_GROUP_PROXIES__
+  # AI 与风控敏感站点专线（默认走真家宽住宅，日常视频/下载仍走免费不限流 WARP）
+  - name: "🤖 AI与风控专线"
+    type: select
+    proxies: __AI_GROUP_PROXIES__
+  # 全局总出口：默认首项固定「🚀 节点选择」= 日常高速免费 WARP；
+  # 第二项可一键全局切「🏡 严选直连住宅」；其后保留全部 VPN Gate 链式落地节点
   - name: "🏠 落地选择"
     type: select
     proxies: __LANDING_PROXIES__
+  # 全量 WARP 自动测速（间隔 300s + lazy 惰性测速省资源）
+  - name: "⚡ 自动选择"
+    type: url-test
+    url: "https://www.gstatic.com/generate_204"
+    interval: 300
+    tolerance: 50
+    lazy: true
+    proxies: [__NODE_NAMES__]
+  __PROTOCOL_AUTO_GROUPS__
+  __HARBOR_AUTO_GROUP__
 
 # ---------------------------------------------------------------------------
 # 8. rule-providers（规则集在线拉取 + 本地缓存，无需内置大文件）
@@ -1578,6 +1592,8 @@ rule-providers:
 #    target 必须是已存在的分组名，或内置策略 DIRECT / REJECT。
 # ---------------------------------------------------------------------------
 rules:
+  # 自有域名与直连住宅网关防回环直连（由环境变量与上游主机动态注入，无硬编码）
+  __EXTRA_DIRECT_RULES__
   # 内网 / RFC1918 网段直连，必须在最前
   - RULE-SET,lan-ip,DIRECT,no-resolve
   # 局域网 / 私有域名直连
@@ -1588,6 +1604,21 @@ rules:
   - RULE-SET,cn-domain,DIRECT
   # 国内 IP 直连（no-resolve：不触发额外 DNS 解析）
   - RULE-SET,cn-ip,DIRECT,no-resolve
+  # 高纯净度 AI 与支付风控域名自动分流至直连住宅专线
+  - DOMAIN-SUFFIX,openai.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,chatgpt.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,oaistatic.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,oaiusercontent.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,anthropic.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,claude.ai,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,gemini.google.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,aistudio.google.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,generativelanguage.googleapis.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,perplexity.ai,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,x.ai,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,grok.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,paypal.com,🤖 AI与风控专线
+  - DOMAIN-SUFFIX,stripe.com,🤖 AI与风控专线
   # 境外域名走代理（先经「🏠 落地选择」：默认首项 🚀 节点选择 = 不套落地）
   - RULE-SET,proxy-domain,🏠 落地选择
   # geodata 兜底：国内 IP 仍直连
@@ -2602,14 +2633,250 @@ function compareVpnGateNames(a, b) {
  * @param {string[]} vpnGateNames 落地节点名列表（按 proxies 里的定义顺序传入，此处排序只影响本分组）
  * @returns {string} 带方括号的流式列表文本；非数组/空数组时返回 `["🚀 节点选择"]`
  */
-function renderLandingProxies(vpnGateNames) {
+
+/* ---------------------------------------------------------------------------
+ * 8.0 严选多国直连住宅节点聚合（通过 Cloudflare Worker 机密变量 HARBOR_FEED_URL 动态拉取）
+ *   - 源码不含任何私钥/UUID/Token/个人域名；
+ *   - 支持 4s 超时拉取 + KV 兜底缓存（仅在列表变化时写 KV，省免费写额度）；
+ *   - 支持 HARBOR_EXCLUDE（过滤非住宅/错误国别）与 HARBOR_STANDBY（标注待家宽且不入自动测速）；
+ *   - 支持 SELF_DIRECT_DOMAINS（动态注入直连防回环规则与 fake-ip-filter）。
+ * ------------------------------------------------------------------------- */
+
+function parseCsvCodes(val) {
+    const set = new Set();
+    if (typeof val !== "string" || !val.trim()) return set;
+    for (const part of val.split(",")) {
+        const s = part.trim().toUpperCase();
+        if (s) set.add(s);
+    }
+    return set;
+}
+
+function parseCsvDomains(val) {
+    const out = [];
+    const seen = new Set();
+    if (typeof val !== "string" || !val.trim()) return out;
+    for (const part of val.split(",")) {
+        const d = part.trim().toLowerCase().replace(/^\+\./, "").replace(/^\./, "");
+        if (d && /^[a-z0-9.-]+$/.test(d) && !seen.has(d)) {
+            seen.add(d);
+            out.push(d);
+        }
+    }
+    return out;
+}
+
+function decodeHarborFeedText(rawText) {
+    const trimmed = String(rawText || "").trim();
+    if (!trimmed) return [];
+    if (trimmed.includes("vless://")) {
+        return trimmed.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("vless://"));
+    }
+    try {
+        const decoded = atob(trimmed.replace(/\s+/g, ""));
+        if (decoded.includes("vless://")) {
+            return decoded.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("vless://"));
+        }
+    } catch {}
+    return [];
+}
+
+function parseHarborVlessLine(line) {
+    try {
+        const u = new URL(line);
+        if (u.protocol !== "vless:") return null;
+        const uuid = decodeURIComponent(u.username || "").trim();
+        const server = (u.hostname || "").trim();
+        const port = Number(u.port || 443);
+        if (!uuid || !server || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+        const q = u.searchParams;
+        const path = q.get("path") || "/";
+        const host = q.get("host") || server;
+        const sni = q.get("sni") || server;
+        const fp = q.get("fp") || "chrome";
+        const security = (q.get("security") || "tls").toLowerCase();
+        const type = (q.get("type") || "ws").toLowerCase();
+        const rawTag = decodeURIComponent((u.hash || "").replace(/^#/, "")).trim();
+        let cc = "";
+        const mTag = rawTag.match(/^([A-Za-z]{2})(?:[-_\s]|$)/);
+        if (mTag) cc = mTag[1].toUpperCase();
+        if (!cc) {
+            const mPath = path.match(/\/ch\/([A-Za-z]{2})(?:\/|$)/i);
+            if (mPath) cc = mPath[1].toUpperCase();
+        }
+        cc = normalizeVpnGateCountryCode(cc || "XX");
+        return { cc, uuid, server, port, path, host, sni, fp, security, type, rawLine: line };
+    } catch {
+        return null;
+    }
+}
+
+function buildHarborNodeList(rawLines, env) {
+    const excludeSet = parseCsvCodes(env && env.HARBOR_EXCLUDE);
+    const standbySet = parseCsvCodes(env && env.HARBOR_STANDBY);
+    const parsed = [];
+    for (const line of rawLines) {
+        const item = parseHarborVlessLine(line);
+        if (!item) continue;
+        if (excludeSet.has(item.cc)) continue;
+        item.standby = standbySet.has(item.cc);
+        parsed.push(item);
+    }
+    const prioIndex = (cc) => {
+        const idx = HARBOR_PRIORITY_ORDER.indexOf(cc);
+        return idx === -1 ? 999 : idx;
+    };
+    parsed.sort((a, b) => {
+        if (a.standby !== b.standby) return a.standby ? 1 : -1;
+        const pa = prioIndex(a.cc);
+        const pb = prioIndex(b.cc);
+        if (pa !== pb) return pa - pb;
+        return a.cc.localeCompare(b.cc);
+    });
+    const usedNames = new Set();
+    return parsed.map((item) => {
+        const info = resolveVpnGateCountry(item.cc, item.cc);
+        const baseName = item.standby
+            ? `${info.flag} ${info.name}-常驻节点(非家宽)`
+            : `${info.flag} ${info.name}-直连住宅`;
+        let name = baseName;
+        let seq = 2;
+        while (usedNames.has(name)) {
+            name = `${baseName}-${seq++}`;
+        }
+        usedNames.add(name);
+        const hashIdx = item.rawLine.indexOf("#");
+        const baseUri = hashIdx >= 0 ? item.rawLine.slice(0, hashIdx) : item.rawLine;
+        return {
+            ...item,
+            name,
+            link: `${baseUri}#${encodeURIComponent(name)}`,
+        };
+    });
+}
+
+async function loadHarborNodes(env) {
+    const feedUrl = env && typeof env.HARBOR_FEED_URL === "string" ? env.HARBOR_FEED_URL.trim() : "";
+    if (!feedUrl) return [];
+
+    let cachedLines = [];
+    let cachedRaw = null;
+    if (env && env.KV) {
+        try {
+            const raw = await env.KV.get(KV_HARBOR_FEED);
+            if (raw) {
+                cachedRaw = raw;
+                const doc = JSON.parse(raw);
+                if (doc && Array.isArray(doc.lines)) {
+                    cachedLines = doc.lines.filter((x) => typeof x === "string" && x.startsWith("vless://"));
+                }
+            }
+        } catch {}
+    }
+
+    let liveLines = [];
+    try {
+        const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), HARBOR_FETCH_TIMEOUT_MS) : null;
+        try {
+            const resp = await fetch(feedUrl, {
+                method: "GET",
+                headers: { "user-agent": "PortalEdgeAggregator/1.0" },
+                signal: ctrl ? ctrl.signal : undefined,
+            });
+            if (resp.ok) {
+                const body = await resp.text();
+                liveLines = decodeHarborFeedText(body);
+            }
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    } catch {}
+
+    if (liveLines.length > 0) {
+        if (env && env.KV) {
+            try {
+                const same = cachedLines.length === liveLines.length &&
+                    cachedLines.every((v, i) => v === liveLines[i]);
+                if (!same || !cachedRaw) {
+                    await env.KV.put(KV_HARBOR_FEED, JSON.stringify({ at: Date.now(), lines: liveLines }));
+                }
+            } catch {}
+        }
+        return buildHarborNodeList(liveLines, env);
+    }
+
+    if (cachedLines.length > 0) {
+        return buildHarborNodeList(cachedLines, env);
+    }
+    return [];
+}
+
+function renderHarborProxy(node) {
+    const lines = [
+        `\n  - name: ${JSON.stringify(node.name)}`,
+        `    type: vless`,
+        `    server: ${yamlEndpointHost(node.server)}`,
+        `    port: ${node.port}`,
+        `    uuid: ${JSON.stringify(node.uuid)}`,
+        `    udp: true`,
+        `    tls: ${node.security === "tls" ? "true" : "false"}`,
+        `    servername: ${JSON.stringify(node.sni)}`,
+        `    client-fingerprint: ${JSON.stringify(node.fp || "chrome")}`,
+        `    network: ${node.type || "ws"}`,
+    ];
+    if ((node.type || "ws") === "ws") {
+        lines.push(`    ws-opts:`);
+        lines.push(`      path: ${JSON.stringify(node.path || "/")}`);
+        lines.push(`      headers:`);
+        lines.push(`        Host: ${JSON.stringify(node.host || node.server)}`);
+    }
+    return lines.join("\n");
+}
+
+function renderProtocolAutoGroups(nodeNames) {
+    const h2 = [];
+    const awg = [];
+    const h3 = [];
+    for (const n of nodeNames) {
+        const s = String(n);
+        if (s.startsWith("MASQUE_H2-")) h2.push(s);
+        else if (s.startsWith("AmneziaWG-")) awg.push(s);
+        else if (s.startsWith("MASQUE_H3-")) h3.push(s);
+    }
+    const defs = [
+        ["⚡ 自动-MASQUE_H2", h2],
+        ["⚡ 自动-AmneziaWG", awg],
+        ["⚡ 自动-MASQUE_H3", h3],
+    ];
+    const blocks = [];
+    const groupNames = [];
+    for (const [gName, list] of defs) {
+        if (!list.length) continue;
+        groupNames.push(gName);
+        blocks.push(
+            `  - name: ${JSON.stringify(gName)}\n` +
+            `    type: url-test\n` +
+            `    url: "https://www.gstatic.com/generate_204"\n` +
+            `    interval: 300\n` +
+            `    tolerance: 50\n` +
+            `    lazy: true\n` +
+            `    proxies: [${list.map((x) => JSON.stringify(x)).join(", ")}]`
+        );
+    }
+    return { blocks: blocks.join("\n"), groupNames };
+}
+
+function renderLandingProxies(vpnGateNames, includeHarborGroup = false) {
     const names = Array.isArray(vpnGateNames) ? vpnGateNames : [];
-    // 复制（map 产生新数组）后再 filter + sort：绝不原地修改调用方传入的数组
     const sorted = names
         .map(normalizeVpnGateName)
         .filter((text) => text !== "")
         .sort(compareVpnGateNames);
     const items = [JSON.stringify("🚀 节点选择")];
+    if (includeHarborGroup) {
+        items.push(JSON.stringify("🏡 严选直连住宅"));
+    }
     for (const text of sorted) {
         items.push(JSON.stringify(text));
     }
@@ -2640,40 +2907,149 @@ function renderLandingProxies(vpnGateNames) {
  *                        首项固定为「🚀 节点选择」；传入数组不会被原地修改
  * @returns {string} 可被 mihomo 直接加载的完整 YAML
  */
-function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "", vpnGateNames = [] }) {
+function renderMihomoConfig(template, {
+    proxies,
+    nodeNames,
+    vpnGateProxies = "",
+    vpnGateNames = [],
+    harborNodes = [],
+    extraDirectDomains = [],
+}) {
     if (!proxies || !proxies.trim()) throw new Error("proxies block is empty");
     const names = renderNodeNames(nodeNames);
-    const landing = renderLandingProxies(vpnGateNames);
+    const harborList = Array.isArray(harborNodes) ? harborNodes : [];
+    const harborResNames = harborList.filter((n) => !n.standby).map((n) => n.name);
+    const harborAllNames = harborList.map((n) => n.name);
+    const hasHarbor = harborAllNames.length > 0;
+    const hasHarborRes = harborResNames.length > 0;
+
+    const protoAuto = renderProtocolAutoGroups(nodeNames);
+    const mainItems = [
+        JSON.stringify("⚡ 自动选择"),
+        ...protoAuto.groupNames.map((x) => JSON.stringify(x)),
+        ...nodeNames.map((x) => JSON.stringify(String(x))),
+        "DIRECT",
+    ];
+    const mainGroupProxies = `[${mainItems.join(", ")}]`;
+
+    const harborGroupItems = [];
+    if (hasHarborRes) harborGroupItems.push(JSON.stringify("⚡ 自动-直连住宅"));
+    for (const hn of harborAllNames) harborGroupItems.push(JSON.stringify(hn));
+    harborGroupItems.push(JSON.stringify("🚀 节点选择"));
+    const harborGroupProxies = `[${harborGroupItems.join(", ")}]`;
+
+    const aiGroupItems = [];
+    if (hasHarbor) {
+        aiGroupItems.push(JSON.stringify("🏡 严选直连住宅"));
+        if (hasHarborRes) aiGroupItems.push(JSON.stringify("⚡ 自动-直连住宅"));
+        for (const hn of harborResNames.slice(0, 5)) aiGroupItems.push(JSON.stringify(hn));
+    }
+    aiGroupItems.push(JSON.stringify("🚀 节点选择"));
+    aiGroupItems.push(JSON.stringify("🏠 落地选择"));
+    const aiGroupProxies = `[${aiGroupItems.join(", ")}]`;
+
+    const landing = renderLandingProxies(vpnGateNames, hasHarbor);
+
+    const harborAutoBlock = hasHarborRes
+        ? `  - name: ${JSON.stringify("⚡ 自动-直连住宅")}
+` +
+          `    type: url-test
+` +
+          `    url: "https://www.gstatic.com/generate_204"
+` +
+          `    interval: 300
+` +
+          `    tolerance: 80
+` +
+          `    lazy: true
+` +
+          `    proxies: [${harborResNames.map((x) => JSON.stringify(x)).join(", ")}]`
+        : "";
+
+    const harborBlock = harborList.map(renderHarborProxy).join("\n").trimEnd().replace(/^\n/, "");
     const gateBlock = (vpnGateProxies === null || vpnGateProxies === undefined ? "" : String(vpnGateProxies))
         .trimEnd()
         .replace(/^\n/, "");
+
+    const directDomains = [];
+    const seenDomains = new Set();
+    for (const n of harborList) {
+        for (const candidate of [n.server, n.host]) {
+            const d = String(candidate || "").trim().toLowerCase();
+            if (d && /[a-z]/.test(d) && !seenDomains.has(d)) {
+                seenDomains.add(d);
+                directDomains.push(d);
+            }
+        }
+    }
+    for (const d of (Array.isArray(extraDirectDomains) ? extraDirectDomains : [])) {
+        const clean = String(d || "").trim().toLowerCase();
+        if (clean && !seenDomains.has(clean)) {
+            seenDomains.add(clean);
+            directDomains.push(clean);
+        }
+    }
+    const extraFakeIpLines = directDomains.flatMap((d) => [
+        `    - "+.${d}"`,
+        `    - "${d}"`,
+    ]);
+    const extraDirectRuleLines = directDomains.map((d) => `  - DOMAIN-SUFFIX,${d},DIRECT`);
+
     const lines = [];
     for (const line of String(template).split("\n")) {
         if (/^\s*#/.test(line)) {
             lines.push(line);
             continue;
         }
-        if (line.trim() === "__PROXIES__") {
+        const trimmed = line.trim();
+        if (trimmed === "__EXTRA_FAKE_IP_FILTER__") {
+            if (extraFakeIpLines.length) lines.push(...extraFakeIpLines);
+            continue;
+        }
+        if (trimmed === "__HARBOR_PROXIES__") {
+            if (harborBlock) {
+                lines.push(harborBlock);
+                lines.push("");
+            }
+            continue;
+        }
+        if (trimmed === "__PROXIES__") {
             lines.push(proxies.trimEnd().replace(/^\n/, ""));
             continue;
         }
-        if (line.trim() === "__VPNGATE_PROXIES__") {
-            // 无落地节点时不输出该行（整行删除，不留下缩进空行）
-            // 有落地节点时先补一个空行：与 WARP 节点块之间的分块风格保持一致（恰好 1 个空行）
+        if (trimmed === "__VPNGATE_PROXIES__") {
             if (gateBlock) {
                 lines.push("");
                 lines.push(gateBlock);
             }
             continue;
         }
-        lines.push(line.split("__NODE_NAMES__").join(names).split("__LANDING_PROXIES__").join(landing));
+        if (trimmed === "__PROTOCOL_AUTO_GROUPS__") {
+            if (protoAuto.blocks) lines.push(protoAuto.blocks);
+            continue;
+        }
+        if (trimmed === "__HARBOR_AUTO_GROUP__") {
+            if (harborAutoBlock) lines.push(harborAutoBlock);
+            continue;
+        }
+        if (trimmed === "__EXTRA_DIRECT_RULES__") {
+            if (extraDirectRuleLines.length) lines.push(...extraDirectRuleLines);
+            continue;
+        }
+        lines.push(
+            line
+                .split("__NODE_NAMES__").join(names)
+                .split("__MAIN_GROUP_PROXIES__").join(mainGroupProxies)
+                .split("__HARBOR_GROUP_PROXIES__").join(harborGroupProxies)
+                .split("__AI_GROUP_PROXIES__").join(aiGroupProxies)
+                .split("__LANDING_PROXIES__").join(landing)
+        );
     }
     const out = lines.join("\n");
     const dataLines = out
         .split("\n")
         .filter((l) => !/^\s*#/.test(l))
         .join("\n");
-    // 字符类含 0-9：万一以后模板里出现带数字的占位符名（如 __NODE_NAMES_MASQUE_H2__）也能拦住
     if (/__[A-Z0-9_]+__/.test(dataLines)) throw new Error("subscription template not fully rendered");
     return out;
 }
@@ -2694,13 +3070,19 @@ function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "",
  * @param {boolean} [includeIpv6] 是否为 IPv6 来源请求（为 true 时追加各协议 ipv6s 补充节点）
  * @returns {string} 可被 mihomo 直接加载的完整 YAML（确定性输出，无时间戳）
  */
-function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false) {
+function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false, harborNodes = [], extraDirectDomains = []) {
     const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints, includeIpv6);
     const gate = Array.isArray(vpnGateNodes) ? vpnGateNodes : [];
-    // 每个落地节点块自带前导 "\n"；用 "\n" 连接后相邻两块之间恰好是 1 个空行
     const vpnGateProxies = gate.map(renderVpnGateProxy).join("\n");
     const vpnGateNames = gate.map((node) => String(node.name));
-    return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies, nodeNames, vpnGateProxies, vpnGateNames });
+    return renderMihomoConfig(MIHOMO_TEMPLATE, {
+        proxies,
+        nodeNames,
+        vpnGateProxies,
+        vpnGateNames,
+        harborNodes,
+        extraDirectDomains,
+    });
 }
 
 /* ---------------------------------------------------------------------------
@@ -2887,8 +3269,9 @@ function 生成Shadowrocket链接(wg, masque, endpoints = CFG.endpoints, include
  * @param {boolean} [includeIpv6] 是否为 IPv6 来源请求（为 true 时追加各协议 ipv6s 补充节点）
  * @returns {string} Base64 订阅正文（UTF-8 安全）
  */
-function 生成Shadowrocket订阅(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false) {
-    const links = 生成Shadowrocket链接(wg, masque, endpoints, includeIpv6);
+function 生成Shadowrocket订阅(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false, harborNodes = []) {
+    const harborLinks = Array.isArray(harborNodes) ? harborNodes.map((n) => n.link).filter(Boolean) : [];
+    const links = [...harborLinks, ...生成Shadowrocket链接(wg, masque, endpoints, includeIpv6)];
     if (!links.length) throw new Error("shadowrocket subscription is empty");
     return b64(te.encode(links.join("\n")));
 }
@@ -4451,30 +4834,36 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
     const masque = await kvJson(env, KV_MASQUE);
     if (!wg || !masque) return subNotFound();
 
-    // UA 分流：小火箭返回 wg:// / masque:// 链接的 Base64 列表；其余一律 mihomo YAML
-    const shadowrocket = isShadowrocketUa(ua);
+    // 格式分流：支持 ?format=vless（仅直连住宅 Base64）、?format=base64 或小火箭 UA（住宅 VLESS + WARP Base64），默认 mihomo YAML
+    const fmt = (url.searchParams.get("format") || "").trim().toLowerCase();
+    const isVlessOnly = fmt === "vless";
+    const shadowrocket = isShadowrocketUa(ua) || fmt === "base64";
+    const extraDirectDomains = parseCsvDomains(env && env.SELF_DIRECT_DOMAINS);
     let body = "";
     try {
-        if (shadowrocket) {
-            // 小火箭订阅不含落地节点：不请求 VPN Gate、也不读 / 不写 vpngate:pool:v2，
-            // 但同样实时拉一次 admin/ips.json 决定节点端点
-            const endpoints = await resolveEndpoints(env, ua);
-            body = 生成Shadowrocket订阅(wg, masque, endpoints, includeIpv6);
+        if (isVlessOnly) {
+            const harborNodes = await loadHarborNodes(env);
+            const links = harborNodes.map((n) => n.link).filter(Boolean);
+            if (!links.length) return subNotFound();
+            body = b64(te.encode(links.join("\n")));
+        } else if (shadowrocket) {
+            const [endpoints, harborNodes] = await Promise.all([
+                resolveEndpoints(env, ua),
+                loadHarborNodes(env),
+            ]);
+            body = 生成Shadowrocket订阅(wg, masque, endpoints, includeIpv6, harborNodes);
         } else {
-            // YAML 订阅：并行取 VPN Gate 落地节点（库存 + 上游最新版合并）与在线端点配置。
-            // 两者都永不抛错：落地节点为空时「🏠 落地选择」只剩 ["🚀 节点选择"]；
-            // resolveEndpoints 失败时回退内置 CFG.endpoints。订阅照常 200。
-            const [vpnGateNodes, endpoints] = await Promise.all([
+            const [vpnGateNodes, endpoints, harborNodes] = await Promise.all([
                 loadVPNGatePool(env),
                 resolveEndpoints(env, ua),
+                loadHarborNodes(env),
             ]);
-            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6);
+            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6, harborNodes, extraDirectDomains);
         }
     } catch {
-        // 凭证损坏同样不给提示，避免暴露内部状态
         return subNotFound();
     }
-    if (shadowrocket) {
+    if (isVlessOnly || shadowrocket) {
         return new Response(body, { status: 200, headers: TEXT_HEADERS });
     }
     return new Response(body, {
